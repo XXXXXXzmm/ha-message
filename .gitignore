@@ -1,0 +1,6 @@
+.env
+.kiro
+build
+dist
+venv
+.idea/

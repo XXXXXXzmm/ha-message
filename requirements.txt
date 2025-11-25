@@ -1,0 +1,5 @@
+paho-mqtt>=1.6.1
+winotify>=1.1.0
+python-dotenv>=1.0.0
+pyinstaller>=5.13.0
+Pillow>=10.0.0
