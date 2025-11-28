@@ -1,5 +1,6 @@
 """配置管理模块 - 处理环境变量和 .env 文件读取"""
 import os
+import sys
 from typing import Dict, Tuple
 from dotenv import load_dotenv
 
@@ -25,8 +26,17 @@ class ConfigManager:
         从环境变量或 .env 文件加载配置
         优先级: 环境变量 > .env 文件 > 默认值
         """
-        # 加载 .env 文件（如果存在）
-        load_dotenv()
+        # 获取程序所在目录
+        if getattr(sys, 'frozen', False):
+            # 打包后的可执行文件
+            app_dir = os.path.dirname(sys.executable)
+        else:
+            # 开发环境
+            app_dir = os.path.dirname(os.path.abspath(__file__))
+        
+        # 从程序目录加载 .env 文件
+        env_path = os.path.join(app_dir, '.env')
+        load_dotenv(env_path)
         
         config = {}
         
@@ -70,7 +80,17 @@ class ConfigManager:
             bool: 保存是否成功
         """
         try:
-            with open(".env", "w", encoding="utf-8") as f:
+            # 获取程序所在目录
+            if getattr(sys, 'frozen', False):
+                # 打包后的可执行文件
+                app_dir = os.path.dirname(sys.executable)
+            else:
+                # 开发环境
+                app_dir = os.path.dirname(os.path.abspath(__file__))
+            
+            # 保存到程序目录
+            env_path = os.path.join(app_dir, '.env')
+            with open(env_path, "w", encoding="utf-8") as f:
                 f.write(f"MQTT_HOST={config['mqtt_host']}\n")
                 f.write(f"MQTT_PORT={config['mqtt_port']}\n")
                 f.write(f"MQTT_USERNAME={config['mqtt_username']}\n")
