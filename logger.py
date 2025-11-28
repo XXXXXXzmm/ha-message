@@ -2,6 +2,7 @@
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import sys
 
 
 def setup_logger(name: str = "ha_notification", log_file: str = "ha_notification.log", 
@@ -25,6 +26,18 @@ def setup_logger(name: str = "ha_notification", log_file: str = "ha_notification
     # 避免重复添加处理器
     if logger.handlers:
         return logger
+    
+    # 获取程序所在目录（解决开机启动时工作目录不正确的问题）
+    if getattr(sys, 'frozen', False):
+        # 打包后的可执行文件
+        app_dir = os.path.dirname(sys.executable)
+    else:
+        # 开发环境
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+    
+    # 确保日志文件路径是绝对路径，位于程序目录
+    if not os.path.isabs(log_file):
+        log_file = os.path.join(app_dir, log_file)
     
     # 创建日志格式
     formatter = logging.Formatter(
