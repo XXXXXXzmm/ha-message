@@ -7,6 +7,8 @@ import logging
 from winotify import Notification
 from typing import Dict
 from resources import ResourceManager
+from copy_action import build_copy_uri
+from notification_payload import parse_notification_payload
 
 
 class MqttNotificationClient:
@@ -85,11 +87,21 @@ class MqttNotificationClient:
         try:
             payload_str = str(msg.payload, encoding="utf-8")
             self.logger.info(f"收到消息 [主题: {msg.topic}]: {payload_str}")
-            self._show_toast(payload_str)
+            notification = parse_notification_payload(payload_str)
+            self._show_toast(
+                notification.message,
+                title=notification.title,
+                copy_text=notification.copy_text,
+            )
         except Exception as e:
             self.logger.error(f"处理消息失败: {e}")
 
-    def _show_toast(self, payload_str: str):
+    def _show_toast(
+        self,
+        payload_str: str,
+        title: str = None,
+        copy_text: str = None,
+    ):
         """
         显示 Windows 通知
         
@@ -108,12 +120,17 @@ class MqttNotificationClient:
             # 创建通知
             toast = Notification(
                 app_id=app_id,
-                title=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time())),
+                title=title or time.strftime(
+                    "%Y-%m-%d %H:%M:%S", time.localtime(time.time())
+                ),
                 msg=payload_str,
                 icon=icon_full_path,
                 duration='short',
                 launch=ha_url
             )
+
+            if copy_text is not None:
+                toast.add_actions(label="复制", launch=build_copy_uri(copy_text))
             
             toast.show()
             self.logger.info("通知已显示")
@@ -145,6 +162,13 @@ class MqttNotificationClient:
         except Exception as e:
             self.logger.error(f"启动 MQTT 客户端失败: {e}")
             raise
+
+    def show_startup_notification(self):
+        """告知用户程序已经启动并转入后台运行。"""
+        self._show_toast(
+            "已启动，正在后台运行",
+            title="HA PC Bridge",
+        )
 
     def stop(self):
         """停止 MQTT 客户端"""
