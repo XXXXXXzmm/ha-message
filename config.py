@@ -34,9 +34,9 @@ class ConfigManager:
             # 开发环境
             app_dir = os.path.dirname(os.path.abspath(__file__))
         
-        # 从程序目录加载 .env 文件
+        # 从程序目录加载 .env 文件（override=True 确保重连时能读到最新保存的值）
         env_path = os.path.join(app_dir, '.env')
-        load_dotenv(env_path)
+        load_dotenv(env_path, override=True)
         
         config = {}
         

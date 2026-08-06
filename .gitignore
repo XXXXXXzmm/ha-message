@@ -1,9 +1,10 @@
 .env
 .kiro
-build
-dist
-venv
-.idea/
-.__pycache__/
+__pycache__/
+*.py[cod]
 *.log
-tests
+build/
+dist/
+dist-local/
+venv/
+.idea/

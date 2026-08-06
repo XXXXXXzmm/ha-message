@@ -163,6 +163,21 @@ class MqttNotificationClient:
             self.logger.error(f"启动 MQTT 客户端失败: {e}")
             raise
 
+    def restart(self, config: Dict[str, any] = None):
+        """使用最新配置重建 MQTT 连接（供设置保存后重连使用）。"""
+        if config:
+            self.config = config
+        try:
+            self.client.loop_stop()
+        except Exception as e:
+            self.logger.warning(f"停止 MQTT 网络循环失败: {e}")
+        try:
+            self.client.disconnect()
+        except Exception as e:
+            self.logger.warning(f"断开旧 MQTT 连接失败: {e}")
+        self.flag_connected = False
+        self.start()
+
     def show_startup_notification(self):
         """告知用户程序已经启动并转入后台运行。"""
         self._show_toast(

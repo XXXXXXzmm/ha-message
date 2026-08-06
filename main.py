@@ -8,6 +8,7 @@ from settings_gui import SettingsWindow
 from copy_action import handle_copy_uri, register_copy_protocol
 from single_instance import SingleInstanceGuard
 from tray_app import TrayApplication
+from reconnect_signal import ReconnectListener
 
 
 def main():
@@ -34,6 +35,7 @@ def main():
 
     client = None
     instance_guard = None
+    reconnect_listener = None
 
     # 设置窗口和复制操作是短生命周期辅助进程，不参与后台单实例限制。
     if not args.settings:
@@ -75,6 +77,29 @@ def main():
         client.start()
         client.show_startup_notification()
 
+        def handle_reconnect_signal():
+            """设置窗口保存配置后请求重新连接 MQTT。"""
+            try:
+                new_config = ConfigManager.load_config()
+                is_valid, error_msg = ConfigManager.validate_config(new_config)
+                if not is_valid:
+                    logger.error(f"重连已取消，新配置无效: {error_msg}")
+                    return
+                logger.info(
+                    f"收到重新连接请求，正在应用最新配置: {new_config['mqtt_host']}:{new_config['mqtt_port']}"
+                )
+                client.restart(new_config)
+            except Exception as exc:
+                logger.error(f"应用重新连接请求失败: {exc}", exc_info=True)
+
+        reconnect_listener = ReconnectListener(handle_reconnect_signal)
+        try:
+            reconnect_listener.start()
+            logger.info("重连信号监听已启动")
+        except OSError as exc:
+            reconnect_listener = None
+            logger.warning(f"启动重连信号监听失败: {exc}")
+
         # 托盘事件循环负责保持后台程序运行。
         tray = TrayApplication(logger)
         tray.run()
@@ -85,6 +110,8 @@ def main():
         logger.error(f"程序运行出错: {e}", exc_info=True)
         sys.exit(1)
     finally:
+        if reconnect_listener is not None:
+            reconnect_listener.stop()
         if client is not None:
             client.stop()
         if instance_guard is not None:

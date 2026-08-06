@@ -6,7 +6,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('home.ico', '.')],  # 将图标文件打包进去
+    datas=[('home.ico', '.'), ('assets/icons', 'assets/icons')],  # 将图标文件打包进去
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

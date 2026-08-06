@@ -5,114 +5,86 @@ import os
 import re
 import sys
 import tkinter as tk
-from tkinter import messagebox
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
 from autostart import AutoStartManager
 from config import ConfigManager
+from icon_render import draw_icon
+from reconnect_signal import signal_reconnect
 from resources import ResourceManager
 from single_instance import INSTANCE_MUTEX_NAME
 
 
 COLORS = {
-    "transparent_key": "#010101",
-    "background": "#F8F9FF",
-    "sidebar": "#EFF4FF",
+    "background": "#F4F6FA",
+    "sidebar": "#EEF2F8",
     "card": "#FFFFFF",
-    "input": "#EFF4FF",
-    "primary": "#004AC6",
-    "primary_hover": "#2563EB",
-    "active": "#DAE2FD",
-    "text": "#0B1C30",
-    "muted": "#5F6878",
-    "outline": "#C3C6D7",
-    "divider": "#E4E8F0",
+    "input": "#F7F9FC",
+    "input_border": "#E6EBF2",
+    "track_off": "#BFBFBF",
+    "primary": "#2563EB",
+    "focus_border": "#3B82F6",
+    "primary_hover": "#1D4ED8",
+    "primary_soft": "#E8EEFF",
+    "active": "#FFFFFF",
+    "hover": "#E4EAF5",
+    "text": "#111827",
+    "muted": "#6B7280",
+    "divider": "#E7EAF1",
     "white": "#FFFFFF",
-    "danger": "#BA1A1A",
-    "danger_hover": "#FFDFDC",
+    "danger": "#DC2626",
+    "danger_hover": "#FEE2E2",
 }
 
 FONT_FAMILY = "Microsoft YaHei UI"
 APP_WIDTH = 820
 APP_HEIGHT = 650
 
+# 修改这些字段后需要重新连接 MQTT 才能生效
+MQTT_KEYS = ("mqtt_host", "mqtt_port", "mqtt_username", "mqtt_password", "mqtt_topic")
+
 
 def _font(size, weight="normal"):
     return ctk.CTkFont(family=FONT_FAMILY, size=size, weight=weight)
 
 
+_ICON_CACHE = {}
+
+
 def _line_icon(kind, color, size=20):
-    """Create a consistent antialiased line icon without external assets."""
-    scale = 4
-    canvas_size = size * scale
-    image = Image.new("RGBA", (canvas_size, canvas_size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    stroke = max(5, scale * 2)
-
-    def point(x, y):
-        return int(x * scale), int(y * scale)
-
-    if kind == "mqtt":
-        nodes = [(5, 6), (15, 5), (10, 15)]
-        draw.line([point(6.6, 7.2), point(9, 13)], fill=color, width=stroke)
-        draw.line([point(13.2, 6.5), point(11.2, 13)], fill=color, width=stroke)
-        draw.line([point(7, 6), point(13, 5.4)], fill=color, width=stroke)
-        for x, y in nodes:
-            r = 2.2
-            draw.ellipse([*point(x - r, y - r), *point(x + r, y + r)], outline=color, width=stroke)
-    elif kind == "system":
-        for y, knob in ((5, 7), (10, 13), (15, 9)):
-            draw.line([point(3, y), point(17, y)], fill=color, width=stroke)
-            draw.ellipse([*point(knob - 1.8, y - 1.8), *point(knob + 1.8, y + 1.8)], fill=COLORS["card"], outline=color, width=stroke)
-    elif kind == "link":
-        draw.rounded_rectangle([*point(2.5, 7), *point(11, 13)], radius=3 * scale, outline=color, width=stroke)
-        draw.rounded_rectangle([*point(9, 7), *point(17.5, 13)], radius=3 * scale, outline=color, width=stroke)
-        draw.line([point(7.5, 10), point(12.5, 10)], fill=color, width=stroke)
-    elif kind == "power":
-        draw.arc([*point(3, 3), *point(17, 17)], 310, 230, fill=color, width=stroke)
-        draw.line([point(10, 2), point(10, 10)], fill=color, width=stroke)
-    elif kind == "status":
-        draw.line([point(3, 12), point(7, 12), point(9, 6), point(12, 15), point(14, 9), point(17, 9)], fill=color, width=stroke)
-    elif kind == "terminal":
-        draw.line([point(4, 6), point(8, 10), point(4, 14)], fill=color, width=stroke)
-        draw.line([point(10, 14), point(17, 14)], fill=color, width=stroke)
-    elif kind == "save":
-        draw.rounded_rectangle([*point(3, 3), *point(17, 17)], radius=2 * scale, outline=color, width=stroke)
-        draw.rectangle([*point(6, 3), *point(14, 8)], outline=color, width=stroke)
-        draw.rectangle([*point(6, 11), *point(14, 17)], outline=color, width=stroke)
-
-    image = image.resize((size, size), Image.Resampling.LANCZOS)
-    return ctk.CTkImage(light_image=image, dark_image=image, size=(size, size))
-
-
-def _rounded_canvas_rect(canvas, x1, y1, x2, y2, radius, **kwargs):
-    points = [
-        x1 + radius, y1,
-        x2 - radius, y1,
-        x2, y1,
-        x2, y1 + radius,
-        x2, y2 - radius,
-        x2, y2,
-        x2 - radius, y2,
-        x1 + radius, y2,
-        x1, y2,
-        x1, y2 - radius,
-        x1, y1 + radius,
-        x1, y1,
-    ]
-    return canvas.create_polygon(points, smooth=True, splinesteps=24, **kwargs)
+    """Load antialiased icons from assets/icons, falling back to runtime rendering."""
+    key = (kind, color, size)
+    cached = _ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    variant = {COLORS["primary"]: "primary", COLORS["muted"]: "muted", COLORS["white"]: "white"}.get(color)
+    image = None
+    if variant:
+        path = ResourceManager.get_resource_path(os.path.join("assets", "icons", f"{kind}_{variant}.png"))
+        if os.path.exists(path):
+            image = Image.open(path).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    if image is None:
+        image = draw_icon(kind, color, size)
+    icon = ctk.CTkImage(light_image=image, dark_image=image, size=(size, size))
+    _ICON_CACHE[key] = icon
+    return icon
 
 
 class ToggleSwitch(tk.Canvas):
-    """Compact rounded switch with predictable Windows rendering."""
+    """Ant Design style switch: 44x22 pill track with an 18px white handle.
+
+    Rendered at 4x and downscaled for smooth antialiased edges.
+    """
+
+    SCALE = 4
 
     def __init__(self, parent, variable):
         super().__init__(
             parent,
-            width=46,
-            height=26,
+            width=44,
+            height=22,
             bg=COLORS["card"],
             highlightthickness=0,
             borderwidth=0,
@@ -120,6 +92,7 @@ class ToggleSwitch(tk.Canvas):
             takefocus=True,
         )
         self.variable = variable
+        self._photo = None
         self.bind("<Button-1>", self._toggle)
         self.bind("<space>", self._toggle)
         self.variable.trace_add("write", lambda *_args: self._draw())
@@ -130,18 +103,161 @@ class ToggleSwitch(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
+        scale = self.SCALE
+        width, height = 44, 22
         enabled = self.variable.get()
-        track = COLORS["primary"] if enabled else "#B9C3D2"
-        _rounded_canvas_rect(self, 1, 2, 45, 24, 11, fill=track, outline="")
-        knob_x = 34 if enabled else 12
-        self.create_oval(
-            knob_x - 9,
-            4,
-            knob_x + 9,
-            22,
-            fill=COLORS["white"],
-            outline=COLORS["white"],
+        track = COLORS["primary"] if enabled else COLORS["track_off"]
+
+        image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle(
+            [0, 0, width * scale - 1, height * scale - 1],
+            radius=11 * scale,
+            fill=track,
         )
+        knob_x = (33 if enabled else 11) * scale
+        radius = 9 * scale
+        draw.ellipse(
+            [knob_x - radius, 2 * scale, knob_x + radius, 20 * scale],
+            fill=COLORS["white"],
+        )
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+
+        self._photo = ImageTk.PhotoImage(image)
+        self.create_image(0, 0, anchor="nw", image=self._photo)
+
+
+class MessageDialog(ctk.CTkToplevel):
+    """Modal dialog styled to match the borderless settings window."""
+
+    KIND_STYLES = {
+        "info": {"bg": COLORS["primary_soft"], "fg": COLORS["primary"], "symbol": "i"},
+        "success": {"bg": "#E7F8F0", "fg": "#059669", "symbol": "✓"},
+        "warning": {"bg": "#FEF3E2", "fg": "#D97706", "symbol": "!"},
+        "error": {"bg": COLORS["danger_hover"], "fg": COLORS["danger"], "symbol": "×"},
+    }
+
+    def __init__(self, parent, title, message, kind="info", buttons=(("确定", "primary"),)):
+        super().__init__(parent)
+        self.result = None
+        self._drag_offset = (0, 0)
+        self.configure(fg_color=COLORS["card"])
+        self.overrideredirect(True)
+        self.resizable(False, False)
+
+        style = self.KIND_STYLES.get(kind, self.KIND_STYLES["info"])
+
+        header = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        header.pack(fill="x", padx=18, pady=(16, 0))
+        icon_bg = ctk.CTkFrame(header, width=30, height=30, fg_color=style["bg"], corner_radius=15)
+        icon_bg.pack(side="left")
+        icon_bg.pack_propagate(False)
+        ctk.CTkLabel(
+            icon_bg, text=style["symbol"], text_color=style["fg"], font=_font(14, "bold")
+        ).pack(expand=True)
+        title_label = ctk.CTkLabel(
+            header, text=title, text_color=COLORS["text"], font=_font(13, "bold"), anchor="w"
+        )
+        title_label.pack(side="left", fill="x", expand=True, padx=(10, 0))
+        ctk.CTkButton(
+            header,
+            text="×",
+            width=30,
+            height=30,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color=COLORS["hover"],
+            text_color=COLORS["muted"],
+            font=_font(15),
+            command=self._dismiss,
+        ).pack(side="right")
+
+        ctk.CTkLabel(
+            self,
+            text=message,
+            text_color=COLORS["muted"],
+            font=_font(11),
+            anchor="nw",
+            justify="left",
+            wraplength=386,
+        ).pack(fill="x", padx=20, pady=(12, 0))
+
+        footer = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        footer.pack(fill="x", padx=18, pady=(16, 16))
+        for label, button_style in buttons:
+            self._action_button(footer, label, button_style)
+
+        for widget in (header, icon_bg, title_label):
+            widget.bind("<ButtonPress-1>", self._start_move)
+            widget.bind("<B1-Motion>", self._move)
+
+        self.update_idletasks()
+        width = 440
+        height = max(148, self.winfo_reqheight())
+        parent.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+        self.geometry(f"{width}x{height}+{max(x, 0)}+{max(y, 0)}")
+        self.after(50, self._make_modal)
+
+    def _action_button(self, parent, text, style):
+        if style == "primary":
+            button = ctk.CTkButton(
+                parent,
+                text=text,
+                width=104,
+                height=34,
+                corner_radius=9,
+                border_width=0,
+                fg_color=COLORS["primary"],
+                hover_color=COLORS["primary_hover"],
+                text_color=COLORS["white"],
+                font=_font(10, "bold"),
+                command=lambda: self._choose(text),
+            )
+        else:
+            button = ctk.CTkButton(
+                parent,
+                text=text,
+                width=88,
+                height=34,
+                corner_radius=9,
+                border_width=1,
+                border_color=COLORS["divider"],
+                fg_color=COLORS["card"],
+                hover_color=COLORS["hover"],
+                text_color=COLORS["text"],
+                font=_font(10, "bold"),
+                command=lambda: self._choose(text),
+            )
+        button.pack(side="right", padx=(10, 0))
+
+    def _make_modal(self):
+        try:
+            self.lift()
+            self.focus_force()
+            self.grab_set()
+        except tk.TclError:
+            pass
+
+    def _dismiss(self):
+        self.result = None
+        self.destroy()
+
+    def _choose(self, value):
+        self.result = value
+        self.destroy()
+
+    def _start_move(self, event):
+        self._drag_offset = (event.x_root - self.winfo_x(), event.y_root - self.winfo_y())
+
+    def _move(self, event):
+        self.geometry(f"+{event.x_root - self._drag_offset[0]}+{event.y_root - self._drag_offset[1]}")
+
+    def ask(self):
+        """Block until the dialog closes and return the clicked button label."""
+        self.master.wait_window(self)
+        return self.result
 
 
 class SettingsWindow:
@@ -189,14 +305,6 @@ class SettingsWindow:
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HA.PCBridge.Settings")
         except (AttributeError, OSError):
-            pass
-
-    def _enable_transparent_corners(self):
-        if sys.platform != "win32":
-            return
-        try:
-            self.root.wm_attributes("-transparentcolor", COLORS["transparent_key"])
-        except tk.TclError:
             pass
 
     def _set_window_icon(self):
@@ -295,8 +403,8 @@ class SettingsWindow:
         titlebar = ctk.CTkFrame(
             self.window,
             height=52,
-            fg_color=COLORS["card"],
-            corner_radius=13,
+            fg_color=COLORS["background"],
+            corner_radius=0,
             border_width=0,
         )
         titlebar.grid(row=0, column=0, sticky="ew", padx=1, pady=1)
@@ -319,7 +427,7 @@ class SettingsWindow:
             titlebar,
             text="Home Assistant 通知程序",
             text_color=COLORS["text"],
-            font=_font(12, "bold"),
+            font=_font(13, "bold"),
             anchor="w",
         )
         title_label.grid(row=0, column=1, sticky="w")
@@ -331,9 +439,9 @@ class SettingsWindow:
             text="—",
             width=38,
             height=34,
-            corner_radius=7,
+            corner_radius=8,
             fg_color="transparent",
-            hover_color="#E8EDF6",
+            hover_color=COLORS["hover"],
             text_color=COLORS["muted"],
             font=_font(13),
             command=self._minimize,
@@ -343,9 +451,9 @@ class SettingsWindow:
             text="□",
             width=38,
             height=34,
-            corner_radius=7,
+            corner_radius=8,
             fg_color="transparent",
-            hover_color="#E8EDF6",
+            hover_color=COLORS["hover"],
             text_color=COLORS["muted"],
             font=_font(15),
             command=self._toggle_maximize,
@@ -356,7 +464,7 @@ class SettingsWindow:
             text="×",
             width=38,
             height=34,
-            corner_radius=7,
+            corner_radius=8,
             fg_color="transparent",
             hover_color=COLORS["danger_hover"],
             text_color=COLORS["muted"],
@@ -474,17 +582,17 @@ class SettingsWindow:
             image=image,
             compound="left",
             anchor="w",
-            width=174,
-            height=38,
-            corner_radius=19,
+            width=176,
+            height=40,
+            corner_radius=10,
             border_width=0,
             fg_color="transparent",
-            hover_color="#E5EEFF",
+            hover_color=COLORS["hover"],
             text_color=COLORS["muted"],
             font=_font(11),
             command=command,
         )
-        button.pack(padx=18, pady=3)
+        button.pack(padx=18, pady=4)
         return button
 
     def _create_page(self, parent, title, subtitle, include_footer=True):
@@ -493,21 +601,21 @@ class SettingsWindow:
         page.grid_rowconfigure(1, weight=1)
 
         header = ctk.CTkFrame(page, fg_color="transparent", corner_radius=0)
-        header.grid(row=0, column=0, sticky="ew", padx=28, pady=(22, 12))
+        header.grid(row=0, column=0, sticky="ew", padx=28, pady=(24, 14))
         ctk.CTkLabel(
             header,
             text=title,
             text_color=COLORS["text"],
-            font=_font(20, "bold"),
+            font=_font(22, "bold"),
             anchor="w",
         ).pack(fill="x")
         ctk.CTkLabel(
             header,
             text=subtitle,
             text_color=COLORS["muted"],
-            font=_font(10),
+            font=_font(11),
             anchor="w",
-        ).pack(fill="x", pady=(3, 0))
+        ).pack(fill="x", pady=(4, 0))
 
         content = ctk.CTkFrame(page, fg_color="transparent", corner_radius=0)
         content.grid(row=1, column=0, sticky="nsew", padx=28)
@@ -523,9 +631,58 @@ class SettingsWindow:
         return ctk.CTkFrame(
             parent,
             fg_color=COLORS["card"],
-            corner_radius=12,
-            border_width=0,
+            corner_radius=14,
+            border_width=1,
+            border_color=COLORS["divider"],
         )
+
+    def _bind_focus_border(self, widget):
+        """选中效果：聚焦时边框变主色，失焦恢复。"""
+        inner = getattr(widget, "_entry", widget)
+
+        def on_focus_in(_event):
+            self._paint_entry_border(widget, COLORS["focus_border"])
+
+        def on_focus_out(_event):
+            self._paint_entry_border(widget, COLORS["input_border"])
+
+        inner.bind("<FocusIn>", on_focus_in)
+        inner.bind("<FocusOut>", on_focus_out)
+        widget._canvas.bind(
+            "<Configure>",
+            lambda _event, w=widget: self._paint_entry_border(
+                w, getattr(w, "_aa_color", COLORS["input_border"])
+            ),
+        )
+        widget.after(20, lambda w=widget: self._paint_entry_border(w, COLORS["input_border"]))
+
+    def _paint_entry_border(self, entry, color):
+        """用抗锯齿圆角环覆盖 CTk 原生边框，保证粗细均匀连续。"""
+        entry._aa_color = color
+        width, height = entry.winfo_width(), entry.winfo_height()
+        if width < 8 or height < 8:
+            return
+        radius = int(entry.cget("corner_radius"))
+        scale = 4
+        image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle(
+            [0, 0, width * scale - 1, height * scale - 1],
+            radius=radius * scale,
+            fill=color,
+        )
+        inset = 2 * scale
+        draw.rounded_rectangle(
+            [inset, inset, width * scale - 1 - inset, height * scale - 1 - inset],
+            radius=max(radius - 2, 1) * scale,
+            fill=(0, 0, 0, 0),
+        )
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        photo = ImageTk.PhotoImage(image)
+        canvas = entry._canvas
+        canvas.delete("aa_border")
+        canvas.create_image(0, 0, anchor="nw", image=photo, tags="aa_border")
+        entry._aa_photo = photo
 
     def _field(self, parent, label, key, password=False, hint=None, input_color=None):
         field = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
@@ -534,58 +691,45 @@ class SettingsWindow:
             field,
             text=label,
             text_color=COLORS["text"],
-            font=_font(10, "bold"),
+            font=_font(11, "bold"),
             anchor="w",
-        ).pack(fill="x", pady=(0, 4))
+        ).pack(fill="x", pady=(0, 5))
 
         color = input_color or COLORS["input"]
+        entry_kwargs = dict(
+            textvariable=self.config_vars[key],
+            height=38,
+            corner_radius=10,
+            # 原生边框设为 2px 并与填充同色（隐形），可见边框由 _paint_entry_border 抗锯齿绘制
+            border_width=2,
+            border_color=color,
+            fg_color=color,
+            text_color=COLORS["text"],
+            font=_font(11),
+        )
         if password:
-            entry_box = ctk.CTkFrame(
-                field,
-                height=34,
-                fg_color=color,
-                corner_radius=8,
-                border_width=0,
-            )
-            entry_box.pack(fill="x")
-            entry_box.pack_propagate(False)
-            self.password_entry = ctk.CTkEntry(
-                entry_box,
-                textvariable=self.config_vars[key],
-                show="*",
-                fg_color="transparent",
-                border_width=0,
-                corner_radius=0,
-                text_color=COLORS["text"],
-                font=_font(10),
-            )
-            self.password_entry.pack(side="left", fill="both", expand=True, padx=(3, 0))
+            # 密码框直接使用 CTkEntry，保证边框渲染与普通输入框完全一致
+            entry = ctk.CTkEntry(field, show="*", **entry_kwargs)
+            entry.pack(fill="x")
+            self._bind_focus_border(entry)
+            self.password_entry = entry
             self.password_button = ctk.CTkButton(
-                entry_box,
+                entry,
                 text="显示",
-                width=48,
+                width=44,
                 height=26,
-                corner_radius=6,
+                corner_radius=7,
                 fg_color="transparent",
-                hover_color="#DDE7F8",
+                hover_color=COLORS["hover"],
                 text_color=COLORS["muted"],
                 font=_font(9),
                 command=self._toggle_password,
             )
-            self.password_button.pack(side="right", padx=4, pady=4)
-            entry = self.password_entry
+            self.password_button.place(relx=1.0, rely=0.5, anchor="e", x=-6)
         else:
-            entry = ctk.CTkEntry(
-                field,
-                textvariable=self.config_vars[key],
-                height=34,
-                corner_radius=8,
-                border_width=0,
-                fg_color=color,
-                text_color=COLORS["text"],
-                font=_font(10),
-            )
+            entry = ctk.CTkEntry(field, **entry_kwargs)
             entry.pack(fill="x")
+            self._bind_focus_border(entry)
 
         if hint:
             ctk.CTkLabel(
@@ -617,14 +761,20 @@ class SettingsWindow:
 
         status_card = self._create_card(content)
         status_card.pack(fill="x")
-        self._section_heading(status_card, "status", "当前状态")
+        self._section_heading(
+            status_card,
+            "status",
+            "当前状态",
+            action=("重新连接", self._request_reconnect),
+        )
 
         status_row = ctk.CTkFrame(
             status_card,
             fg_color=COLORS["input"],
-            corner_radius=8,
-            border_width=0,
-            height=58,
+            corner_radius=10,
+            border_width=1,
+            border_color=COLORS["divider"],
+            height=60,
         )
         status_row.pack(fill="x", padx=16, pady=(0, 16))
         status_row.pack_propagate(False)
@@ -635,14 +785,14 @@ class SettingsWindow:
             status_copy,
             text="MQTT 连接",
             text_color=COLORS["muted"],
-            font=_font(9),
+            font=_font(10),
             anchor="w",
         ).pack(fill="x")
         self.mqtt_status_label = ctk.CTkLabel(
             status_copy,
             text="检查中",
             text_color=COLORS["text"],
-            font=_font(10, "bold"),
+            font=_font(11, "bold"),
             anchor="w",
         )
         self.mqtt_status_label.pack(fill="x", pady=(1, 0))
@@ -662,9 +812,9 @@ class SettingsWindow:
         self.log_text = ctk.CTkTextbox(
             log_card,
             height=200,
-            fg_color="#213145",
+            fg_color="#0F172A",
             text_color="#EAF1FF",
-            corner_radius=8,
+            corner_radius=10,
             border_width=0,
             font=("Consolas", 9),
             wrap="word",
@@ -674,6 +824,25 @@ class SettingsWindow:
         self._configure_log_tags()
         self._refresh_status_page()
         return page
+
+    def _request_reconnect(self):
+        """Ask the background process to reload config and reconnect MQTT."""
+        if signal_reconnect():
+            self.mqtt_status_label.configure(text="重连中")
+            self.mqtt_status_dot.configure(fg_color="#F59E0B")
+            MessageDialog(
+                self.root,
+                "重新连接",
+                "已通知后台程序使用最新配置重新连接 MQTT，状态将自动刷新。",
+                kind="success",
+            ).ask()
+        else:
+            MessageDialog(
+                self.root,
+                "重新连接",
+                "后台程序未在运行，无法重新连接。请先启动主程序。",
+                kind="warning",
+            ).ask()
 
     def _configure_log_tags(self):
         text_widget = getattr(self.log_text, "_textbox", self.log_text)
@@ -776,13 +945,15 @@ class SettingsWindow:
         self._create_actions(footer, "保存配置")
         return page
 
-    def _section_heading(self, parent, icon_kind, title):
+    def _section_heading(self, parent, icon_kind, title, action=None):
         heading = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
         heading.pack(fill="x", padx=16, pady=(13, 10))
-        icon_bg = ctk.CTkFrame(heading, width=34, height=34, fg_color="#E8EEFF", corner_radius=8)
+        icon_bg = ctk.CTkFrame(heading, width=34, height=34, fg_color=COLORS["primary_soft"], corner_radius=10)
         icon_bg.pack(side="left", padx=(0, 10))
         icon_bg.pack_propagate(False)
-        ctk.CTkLabel(icon_bg, text="", image=_line_icon(icon_kind, COLORS["primary"], 18)).pack(expand=True)
+        ctk.CTkLabel(icon_bg, text="", image=_line_icon(icon_kind, COLORS["primary"], 20)).place(
+            relx=0.5, rely=0.5, anchor="center"
+        )
         ctk.CTkLabel(
             heading,
             text=title,
@@ -790,6 +961,22 @@ class SettingsWindow:
             font=_font(13, "bold"),
             anchor="w",
         ).pack(side="left")
+        if action:
+            action_text, action_command = action
+            ctk.CTkButton(
+                heading,
+                text=action_text,
+                width=96,
+                height=32,
+                corner_radius=8,
+                border_width=1,
+                border_color=COLORS["divider"],
+                fg_color=COLORS["card"],
+                hover_color=COLORS["primary_soft"],
+                text_color=COLORS["primary"],
+                font=_font(12),
+                command=action_command,
+            ).pack(side="right")
         ctk.CTkFrame(parent, height=1, fg_color=COLORS["divider"], corner_radius=0).pack(fill="x", padx=16)
 
     def _create_system_page(self, parent):
@@ -827,14 +1014,14 @@ class SettingsWindow:
             switch_text,
             text="启用开机自启动",
             text_color=COLORS["text"],
-            font=_font(10, "bold"),
+            font=_font(11, "bold"),
             anchor="w",
         ).pack(fill="x")
         ctk.CTkLabel(
             switch_text,
             text="在系统登录时自动运行此程序",
             text_color=COLORS["muted"],
-            font=_font(9),
+            font=_font(10),
             anchor="w",
         ).pack(fill="x", pady=(2, 0))
         self.autostart_switch = ToggleSwitch(switch_row, self.autostart_var)
@@ -848,29 +1035,16 @@ class SettingsWindow:
         buttons.pack(anchor="e")
         ctk.CTkButton(
             buttons,
-            text="取消",
-            width=84,
-            height=36,
-            corner_radius=8,
-            border_width=0,
-            fg_color=COLORS["input"],
-            hover_color="#EEF3FC",
-            text_color=COLORS["primary"],
-            font=_font(10, "bold"),
-            command=self.root.destroy,
-        ).pack(side="left", padx=(0, 10))
-        ctk.CTkButton(
-            buttons,
             text=save_text,
             image=_line_icon("save", COLORS["white"], 16),
             compound="left",
-            width=122,
-            height=36,
-            corner_radius=8,
+            width=126,
+            height=38,
+            corner_radius=10,
             fg_color=COLORS["primary"],
             hover_color=COLORS["primary_hover"],
             text_color=COLORS["white"],
-            font=_font(10, "bold"),
+            font=_font(11, "bold"),
             command=self._save_config,
         ).pack(side="left")
 
@@ -885,7 +1059,7 @@ class SettingsWindow:
         for name, button in self.nav_buttons.items():
             active = name == page_name
             button.configure(
-                fg_color=COLORS["active"] if active else "transparent",
+                fg_color=COLORS["hover"] if active else "transparent",
                 text_color=COLORS["primary"] if active else COLORS["muted"],
                 image=self.nav_icons[name]["active" if active else "inactive"],
                 font=_font(11, "bold" if active else "normal"),
@@ -902,40 +1076,67 @@ class SettingsWindow:
             for key in self.config_vars:
                 value = config.get(key, "")
                 self.config_vars[key].set(str(value) if value is not None else "")
+            self._saved_values = {
+                key: variable.get() for key, variable in self.config_vars.items()
+            }
             self.autostart_var.set(self.autostart_manager.is_enabled())
             self.logger.info("配置已加载到设置界面")
         except Exception as exc:
             self.logger.error("加载配置失败: %s", exc)
-            messagebox.showerror("错误", f"加载配置失败: {exc}", parent=self.root)
+            MessageDialog(self.root, "加载失败", f"加载配置失败: {exc}", kind="error").ask()
 
     def _save_config(self):
         try:
+            old_values = dict(getattr(self, "_saved_values", {}))
             config = {key: variable.get() for key, variable in self.config_vars.items()}
             is_valid, error_msg = ConfigManager.validate_config(config)
             if not is_valid:
-                messagebox.showerror("配置错误", error_msg, parent=self.root)
+                MessageDialog(self.root, "配置错误", error_msg, kind="error").ask()
                 return
 
             if not ConfigManager.save_config(config):
-                messagebox.showerror("错误", "保存配置失败", parent=self.root)
+                MessageDialog(
+                    self.root,
+                    "保存失败",
+                    "保存配置失败，请检查程序目录的写入权限。",
+                    kind="error",
+                ).ask()
                 return
 
             self.logger.info("配置已保存")
+            self._saved_values = dict(config)
             if self.autostart_var.get():
                 if not self.autostart_manager.enable():
-                    messagebox.showwarning(
+                    MessageDialog(
+                        self.root,
                         "警告",
-                        "启用开机自启动失败，可能需要管理员权限",
-                        parent=self.root,
-                    )
+                        "启用开机自启动失败，可能需要管理员权限。",
+                        kind="warning",
+                    ).ask()
             elif not self.autostart_manager.disable():
-                messagebox.showwarning("警告", "禁用开机自启动失败", parent=self.root)
+                MessageDialog(self.root, "警告", "禁用开机自启动失败。", kind="warning").ask()
 
-            messagebox.showinfo("成功", "配置已保存", parent=self.root)
-            self.root.destroy()
+            # 只有 MQTT 相关字段变更才需要询问重新连接
+            if any(old != config[key] for key, old in old_values.items() if key in MQTT_KEYS):
+                answer = MessageDialog(
+                    self.root,
+                    "保存成功",
+                    "MQTT 配置已变更。是否让后台程序立即使用新配置重新连接 MQTT？",
+                    kind="success",
+                    buttons=(("重新连接", "primary"), ("稍后", "secondary")),
+                ).ask()
+                if answer == "重新连接" and not signal_reconnect():
+                    MessageDialog(
+                        self.root,
+                        "后台程序未运行",
+                        "未检测到正在运行的后台程序，配置将在下次启动时生效。",
+                        kind="warning",
+                    ).ask()
+            else:
+                MessageDialog(self.root, "保存成功", "配置已保存。", kind="success").ask()
         except Exception as exc:
             self.logger.error("保存配置失败: %s", exc)
-            messagebox.showerror("错误", f"保存配置失败: {exc}", parent=self.root)
+            MessageDialog(self.root, "保存失败", f"保存配置失败: {exc}", kind="error").ask()
 
     def show(self):
         self.root.mainloop()
